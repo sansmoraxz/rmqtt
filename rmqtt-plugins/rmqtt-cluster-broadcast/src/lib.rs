@@ -61,7 +61,8 @@ impl ClusterPlugin {
     #[inline]
     async fn new<S: Into<String>>(scx: ServerContext, name: S) -> Result<Self> {
         let name = name.into();
-        let cfg = scx.plugins.read_config_with::<PluginConfig>(&name, &["node_grpc_addrs"])?;
+        let mut cfg = scx.plugins.read_config_with::<PluginConfig>(&name, &["node_grpc_addrs"])?;
+        cfg.merge(&scx.args);
         log::debug!("{name} ClusterPlugin cfg: {cfg:?}");
 
         let register = scx.extends.hook_mgr().register();

@@ -27,16 +27,19 @@ pub struct Options {
     #[arg(long = "id")]
     pub node_id: Option<NodeId>,
 
-    /// Launched Plug ins
-    #[arg(long = "plugins-default-startups")]
+    /// Plugins to start, replacing plugins.default_startups:
+    /// --plugins-default-startups rmqtt-acl rmqtt-http-api (or the flag repeated per plugin)
+    #[arg(long = "plugins-default-startups", num_args = 1..)]
     pub plugins_default_startups: Option<Vec<String>>,
 
-    ///Node gRPC service address list, --node-grpc-addrs "1@127.0.0.1:5363" "2@127.0.0.1:5364" "3@127.0.0.1:5365"
-    #[arg(long = "node-grpc-addrs")]
+    ///Node gRPC service address list, replacing the cluster plugin's node_grpc_addrs:
+    ///--node-grpc-addrs "1@127.0.0.1:5363" "2@127.0.0.1:5364" "3@127.0.0.1:5365" (or the flag repeated per address)
+    #[arg(long = "node-grpc-addrs", num_args = 1..)]
     pub node_grpc_addrs: Option<Vec<NodeAddr>>,
 
     ///Raft peer address list, --raft-peer-addrs "1@127.0.0.1:6003" "2@127.0.0.1:6004" "3@127.0.0.1:6005"
-    #[arg(long = "raft-peer-addrs")]
+    ///(or the flag repeated per address)
+    #[arg(long = "raft-peer-addrs", num_args = 1..)]
     pub raft_peer_addrs: Option<Vec<NodeAddr>>,
 
     ///Specify the node that bootstraps a new Raft cluster (bootstrap hint).
@@ -136,6 +139,39 @@ mod tests {
         assert_eq!(addrs.len(), 2);
         assert_eq!(addrs[0].id, 1);
         assert_eq!(addrs[1].id, 2);
+    }
+
+    #[test]
+    fn test_node_grpc_addrs_space_separated() {
+        // The form shown in --help: one flag, several values.
+        let opts = Options::parse_from([
+            "test",
+            "--node-grpc-addrs",
+            "1@127.0.0.1:5363",
+            "2@127.0.0.1:5364",
+            "3@127.0.0.1:5365",
+            "--id",
+            "2",
+        ]);
+        let ids: Vec<_> = opts.node_grpc_addrs.unwrap().iter().map(|a| a.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert_eq!(opts.node_id, Some(2));
+    }
+
+    #[test]
+    fn test_plugins_default_startups_space_separated() {
+        let opts = Options::parse_from([
+            "test",
+            "--plugins-default-startups",
+            "rmqtt-acl",
+            "rmqtt-http-api",
+            "--plugins-default-startups",
+            "rmqtt-retainer",
+        ]);
+        assert_eq!(
+            opts.plugins_default_startups.unwrap(),
+            vec!["rmqtt-acl", "rmqtt-http-api", "rmqtt-retainer"]
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+use rmqtt::args::CommandArgs;
 use rmqtt::grpc::MessageType;
 use rmqtt::utils::{deserialize_duration, NodeAddr};
 use rmqtt::Result;
@@ -44,6 +45,15 @@ pub struct PluginConfig {
 }
 
 impl PluginConfig {
+    /// Applies command-line overrides: `--node-grpc-addrs` replaces the
+    /// configured peer list, as it does for rmqtt-cluster-raft.
+    #[inline]
+    pub fn merge(&mut self, opts: &CommandArgs) {
+        if let Some(node_grpc_addrs) = opts.node_grpc_addrs.as_ref() {
+            self.node_grpc_addrs.clone_from(node_grpc_addrs);
+        }
+    }
+
     fn message_type_default() -> MessageType {
         98
     }
@@ -71,5 +81,31 @@ impl PluginConfig {
     #[inline]
     pub fn to_json(&self) -> Result<serde_json::Value> {
         Ok(serde_json::to_value(self)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_replaces_node_grpc_addrs_from_command_line() {
+        let mut cfg: PluginConfig =
+            serde_json::from_str(r#"{"node_grpc_addrs": ["1@127.0.0.1:5363", "2@127.0.0.1:5364"]}"#).unwrap();
+        cfg.merge(&CommandArgs::default());
+        assert_eq!(cfg.node_grpc_addrs.len(), 2, "no CLI value keeps the config");
+
+        let args = CommandArgs {
+            node_grpc_addrs: Some(vec![
+                "1@a.example:5363".parse().unwrap(),
+                "2@b.example:5363".parse().unwrap(),
+                "3@c.example:5363".parse().unwrap(),
+            ]),
+            ..Default::default()
+        };
+        cfg.merge(&args);
+        let addrs: Vec<_> = cfg.node_grpc_addrs.iter().map(|a| format!("{a:?}")).collect();
+        assert_eq!(addrs.len(), 3);
+        assert!(addrs[2].contains("c.example:5363"), "{addrs:?}");
     }
 }
