@@ -105,6 +105,7 @@ impl Entry for ClusterLockEntry {
             self.cluster_shared.grpc_clients.clone(),
             self.cluster_shared.message_type,
             Message::Kick(self.id(), clean_start, true, is_admin),
+            self.cluster_shared.rw_timeout,
         )
         .spawn(&self.cluster_shared.exec)
         .result()

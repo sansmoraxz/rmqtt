@@ -180,18 +180,25 @@ pub(crate) async fn kick(
     grpc_clients: GrpcClients,
     msg_type: MessageType,
     msg: Message,
+    timeout: Duration,
 ) -> Result<OfflineSession> {
-    let reply =
-        rmqtt::grpc::MessageBroadcaster::new(grpc_clients, msg_type, msg, Some(Duration::from_secs(15)))
-            .select_ok(|reply: MessageReply| -> Result<MessageReply> {
-                log::debug!("reply: {reply:?}");
-                if let MessageReply::Kick(o) = reply {
-                    Ok(MessageReply::Kick(o))
-                } else {
-                    Err(MqttError::None.into())
-                }
-            })
-            .await?;
+    // Was a fixed 15s. Since kick now waits for an Exist reply (see below), an
+    // unreachable peer holds every CONNECT for this long until the circuit
+    // breaker opens, so use the configured node_grpc_client_timeout.
+    let reply = rmqtt::grpc::MessageBroadcaster::new(grpc_clients, msg_type, msg, Some(timeout))
+        .select_ok(|reply: MessageReply| -> Result<MessageReply> {
+            log::debug!("reply: {reply:?}");
+            // Only the node that held the session answers Exist. A peer
+            // without it answers NotExist, usually first; accepting that
+            // would drop the real session (subscriptions, offline and
+            // inflight messages). If every peer says NotExist, select_ok
+            // fails and the caller degrades to OfflineSession::NotExist.
+            match reply {
+                MessageReply::Kick(o @ OfflineSession::Exist(_)) => Ok(MessageReply::Kick(o)),
+                _ => Err(MqttError::None.into()),
+            }
+        })
+        .await?;
     if let MessageReply::Kick(kicked) = reply {
         Ok(kicked)
     } else {
