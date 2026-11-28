@@ -1780,6 +1780,22 @@ Returns the status data and statistical metrics of the specified node in the clu
 
 see [GET /api/v1/metrics/prometheus](#get-prometheus) 
 
+### GET /api/v1/metrics/prometheus/local
+
+Returns the status data and metrics of the node that answers the request, in *prometheus* format. Unlike the two endpoints above it never queries other nodes, so it responds immediately even while a peer node is down. Scrape it on every node of a cluster: each series then appears exactly once (`node` label = the answering node), and a node that is down simply has no series.
+
+**Path Parameters:** None
+
+**Success Response Body (TEXT):**
+
+Same format as [GET /api/v1/metrics/prometheus](#get-prometheus), for this node only.
+
+**Examples:**
+
+```bash
+$ curl -i -X GET "http://localhost:6060/api/v1/metrics/prometheus/local"
+```
+
 ### GET /api/v1/metrics/prometheus/sum
 
 Returns the total of the status data and statistical metrics of all nodes in the cluster in Prometheus format.

@@ -3,7 +3,6 @@
 //! Defines [`Monitor`] and [`MonitorData`] for collecting node status, stats,
 //! and metrics and exposing them in Prometheus text format.
 
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -294,14 +293,16 @@ impl MonitorData {
 /// it at configurable intervals.
 #[derive(Clone)]
 pub struct Monitor {
-    last_refresh_time: Arc<AtomicI64>,
+    /// Last refresh per data type: /prometheus, /prometheus/{id} and
+    /// /prometheus/sum are cached independently.
+    last_refresh_time: Arc<DashMap<PrometheusDataType, i64>>,
     catcheds: Arc<DashMap<PrometheusDataType, Option<MonitorData>>>,
 }
 
 impl Monitor {
     /// Creates a new empty monitor.
     pub fn new() -> Monitor {
-        Self { last_refresh_time: Arc::new(AtomicI64::new(0)), catcheds: Arc::new(DashMap::default()) }
+        Self { last_refresh_time: Arc::new(DashMap::default()), catcheds: Arc::new(DashMap::default()) }
     }
 
     #[inline]
@@ -321,31 +322,30 @@ impl Monitor {
         refresh_interval: Duration,
         typ: PrometheusDataType,
     ) -> Result<()> {
-        if !self.refresh_enable(refresh_interval) {
+        if !self.refresh_enable(typ, refresh_interval) {
             return Ok(());
         }
 
-        if let Some(md) = self.catcheds.entry(typ).or_insert_with(|| MonitorData::new(typ)).value() {
-            md.nodes_gauge_vec.reset();
-            md.stats_gauge_vec.reset();
-            md.metrics_gauge_vec.reset();
-            if let Err(e) = md.refresh_data(scx, message_type).await {
-                log::warn!("refresh data error, {e}")
+        // Build the new snapshot aside and swap it in only when it is complete,
+        // so a failed refresh (e.g. a peer that does not answer) keeps serving
+        // the last good data instead of an empty response.
+        let md = MonitorData::new(typ).ok_or_else(|| anyhow!("monitor data is not initialized"))?;
+        match md.refresh_data(scx, message_type).await {
+            Ok(()) => {
+                self.catcheds.insert(typ, Some(md));
             }
-        } else {
-            return Err(anyhow!("monitor data is not initialized"));
+            Err(e) => log::warn!("refresh data error, {e}"),
         }
 
         Ok(())
     }
 
     #[inline]
-    fn refresh_enable(&self, refresh_interval: Duration) -> bool {
+    fn refresh_enable(&self, typ: PrometheusDataType, refresh_interval: Duration) -> bool {
         let timestamp_secs = timestamp_secs();
-        if timestamp_secs
-            > (self.last_refresh_time.load(Ordering::SeqCst) + refresh_interval.as_secs() as i64)
-        {
-            self.last_refresh_time.store(timestamp_secs, Ordering::SeqCst);
+        let mut last = self.last_refresh_time.entry(typ).or_insert(0);
+        if timestamp_secs > (*last + refresh_interval.as_secs() as i64) {
+            *last = timestamp_secs;
             true
         } else {
             false

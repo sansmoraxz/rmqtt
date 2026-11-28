@@ -1782,6 +1782,22 @@ rmqtt_stats{item="connections.count",node="1"} 1
 
 详见 [GET /api/v1/metrics/prometheus](#get-prometheus) 
 
+### GET /api/v1/metrics/prometheus/local
+
+以 *prometheus* 格式返回响应请求的本节点的状态数据和统计指标数据。与上面两个接口不同，它不会向其他节点请求数据，因此即使有节点宕机也会立即返回。在集群的每个节点上分别抓取它：每个序列只出现一次（`node` 标签即响应的节点），宕机的节点没有序列。
+
+**Path Parameters:** 无
+
+**Success Response Body (TEXT):**
+
+与 [GET /api/v1/metrics/prometheus](#get-prometheus) 格式相同，仅包含本节点。
+
+**Examples:**
+
+```bash
+$ curl -i -X GET "http://localhost:6060/api/v1/metrics/prometheus/local"
+```
+
 ### GET /api/v1/metrics/prometheus/sum
 
 以 *prometheus* 格式返回集群中所有节点汇总的状态数据和统计指标数据。

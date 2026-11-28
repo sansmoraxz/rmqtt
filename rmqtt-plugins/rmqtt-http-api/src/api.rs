@@ -207,6 +207,7 @@ fn route(
                     Router::with_path("prometheus")
                         .get(get_prometheus_metrics)
                         .push(Router::with_path("sum").get(get_prometheus_metrics_sum))
+                        .push(Router::with_path("local").get(get_prometheus_metrics_local))
                         .push(Router::with_path("{id}").get(get_prometheus_metrics)),
                 )
                 .push(Router::with_path("sum").get(get_metrics_sum))
@@ -540,6 +541,12 @@ async fn list_apis(res: &mut Response) {
           "method": "GET",
           "path": "/api/v1/metrics/prometheus",
           "descr": "Get prometheus metrics from the cluster"
+        },
+        {
+          "name": "get_prometheus_metrics_local",
+          "method": "GET",
+          "path": "/api/v1/metrics/prometheus/local",
+          "descr": "Get prometheus metrics of this node only (no requests to other nodes)"
         },
         {
           "name": "get_stats_history",
@@ -3227,6 +3234,31 @@ async fn get_prometheus_metrics(
             }
             Err(e) => res.render(StatusError::service_unavailable().detail(e.to_string())),
         }
+    }
+    Ok(())
+}
+
+/// This node's metrics only. Unlike /prometheus and /prometheus/{id} it never
+/// asks other nodes, so it answers at once even while a peer is down; scrape it
+/// on every pod to get one series per node.
+#[handler]
+async fn get_prometheus_metrics_local(
+    depot: &mut Depot,
+    res: &mut Response,
+) -> std::result::Result<(), salvo::Error> {
+    let monitor = get_monitor(depot)?;
+    let (scx, cfg) = get_scx_cfg(depot)?;
+    let (message_type, cache_interval) = {
+        let cfg_rl = cfg.read().await;
+        (cfg_rl.message_type, cfg_rl.prometheus_metrics_cache_interval)
+    };
+    let typ = PrometheusDataType::Node(scx.node.id());
+    match prome::to_metrics(scx, monitor, message_type, cache_interval, typ).await {
+        Ok(metrics) => {
+            res.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+            res.write_body(metrics).ok();
+        }
+        Err(e) => res.render(StatusError::service_unavailable().detail(e.to_string())),
     }
     Ok(())
 }
