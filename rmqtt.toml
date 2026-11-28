@@ -156,7 +156,7 @@ mqtt.max_sessions = 0
 
 ##Duration in OPEN state before transitioning to HALF_OPEN (probe).
 ##Default: "30s"
-#circuit_breaker.wait_duration_in_open = "30s"
+circuit_breaker.wait_duration_in_open = "2s"
 
 ##Slow call duration threshold.
 ##Default: "2s"
