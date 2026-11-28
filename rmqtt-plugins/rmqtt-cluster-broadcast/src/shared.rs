@@ -47,6 +47,31 @@ impl ClusterLockEntry {
     pub fn new(inner: Box<dyn Entry>, cluster_shared: ClusterShared) -> Self {
         Self { inner, cluster_shared }
     }
+
+    /// Kicks the session on the other nodes; a failure counts as NotExist.
+    async fn kick_remote(&self, clean_start: bool, is_admin: IsAdmin) -> OfflineSession {
+        match kick(
+            self.cluster_shared.grpc_clients.clone(),
+            self.cluster_shared.message_type,
+            Message::Kick(self.id(), clean_start, true, is_admin),
+            self.cluster_shared.rw_timeout,
+        )
+        .spawn(&self.cluster_shared.exec)
+        .result()
+        .await
+        .map_err(|e| anyhow!(e.to_string()))
+        .flatten()
+        {
+            Ok(kicked) => {
+                log::debug!("{:?} broadcast kick reply kicked: {:?}", self.id(), kicked);
+                kicked
+            }
+            Err(e) => {
+                log::debug!("{:?}, broadcast Message::Kick reply: {:?}", self.id(), e);
+                OfflineSession::NotExist
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -94,34 +119,32 @@ impl Entry for ClusterLockEntry {
         is_admin: IsAdmin,
     ) -> Result<OfflineSession> {
         log::debug!("{:?} ClusterLockEntry kick 1 ...", self.session().map(|s| s.id.clone()));
-        if let OfflineSession::Exist(kicked) =
-            self.inner.kick(clean_start, clear_subscriptions, is_admin).await?
-        {
-            log::debug!("{:?} broadcast kick reply kicked: {:?}", self.id(), kicked);
-            return Ok(OfflineSession::Exist(kicked));
-        }
-        // self.cluster_shared.exec
-        match kick(
-            self.cluster_shared.grpc_clients.clone(),
-            self.cluster_shared.message_type,
-            Message::Kick(self.id(), clean_start, true, is_admin),
-            self.cluster_shared.rw_timeout,
-        )
-        .spawn(&self.cluster_shared.exec)
-        .result()
-        .await
-        .map_err(|e| anyhow!(e.to_string()))
-        .flatten()
-        {
-            Ok(kicked) => {
-                log::debug!("{:?} broadcast kick reply kicked: {:?}", self.id(), kicked);
-                Ok(kicked)
+        // Always ask the peers too, even when a local session exists. A node
+        // that restarts restores its old sessions from session-storage, while
+        // the same client may already be live on another node; stopping at the
+        // local (stale) session left both alive and replayed messages the
+        // client had already received. Keep the newest session, drop the rest.
+        let local = self.inner.kick(clean_start, clear_subscriptions, is_admin).await?;
+        let remote = self.kick_remote(clean_start, is_admin).await;
+        Ok(match (local, remote) {
+            (OfflineSession::Exist(Some(l)), OfflineSession::Exist(Some(r))) => {
+                let keep_remote = r.created_at >= l.created_at;
+                log::info!(
+                    "{:?} session existed on this node (created_at {}) and on a peer (created_at {}), keeping the {} one",
+                    self.id(),
+                    l.created_at,
+                    r.created_at,
+                    if keep_remote { "peer" } else { "local" }
+                );
+                OfflineSession::Exist(Some(if keep_remote { r } else { l }))
             }
-            Err(e) => {
-                log::debug!("{:?}, broadcast Message::Kick reply: {:?}", self.id(), e);
-                Ok(OfflineSession::NotExist)
+            (OfflineSession::Exist(Some(l)), _) => OfflineSession::Exist(Some(l)),
+            (_, OfflineSession::Exist(Some(r))) => OfflineSession::Exist(Some(r)),
+            (OfflineSession::Exist(None), _) | (_, OfflineSession::Exist(None)) => {
+                OfflineSession::Exist(None)
             }
-        }
+            (OfflineSession::NotExist, OfflineSession::NotExist) => OfflineSession::NotExist,
+        })
     }
 
     #[inline]
