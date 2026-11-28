@@ -104,10 +104,24 @@ remote.topic = "test1"
 ## Value: String
 #remote.group = "group1"
 
+## Skip messages by header (optional). A message carrying any listed header
+## with the given value is not forwarded; "*" matches any value. Use it to
+## drop messages that came from MQTT in the first place (published by an
+## egress bridge or plugin on this broker), which would otherwise loop back.
+##
+## Value: Map<String, String>
+#remote.skip_headers = { "from_node" = "*" }
+
 ## MQTT publish message topic
 ##
 ## Placeholder:
 ##  - ${remote.topic}: The topic of the NATS message.
+##  - ${remote.topic.N}: Token N of the NATS subject (1-based, split on "."). A message
+##    whose subject has no token N is not forwarded.
+##  - ${remote.topic.N..}: Tokens N to the end, joined with "/" so they become MQTT topic
+##    levels. When nothing is left, a "/" right before the placeholder is dropped too.
+##    Example: "channels/${remote.topic.2}/messages/${remote.topic.3..}" maps
+##    channels.c1.a.b -> channels/c1/messages/a/b and channels.c1 -> channels/c1/messages
 ##
 ## Value: String
 local.topic = "local/topic1/ingress/${remote.topic}"

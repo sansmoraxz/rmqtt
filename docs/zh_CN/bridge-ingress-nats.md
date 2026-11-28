@@ -103,10 +103,22 @@ remote.topic = "test1"
 ## Value: String
 #remote.group = "group1"
 
+## 按消息头跳过（可选）。消息带有列出的任一消息头且值相同时不转发；"*" 匹配任意值。
+## 用于丢弃本来就来自 MQTT 的消息（由本 Broker 上的 egress 桥接或插件发布），
+## 否则它们会被转发回来形成回环。
+##
+## Value: Map<String, String>
+#remote.skip_headers = { "from_node" = "*" }
+
 ## MQTT publish message topic
 ##
 ## Placeholder:
 ##  - ${remote.topic}: NATS 消息的主题。
+##  - ${remote.topic.N}: NATS 主题的第 N 个片段（从 1 开始，按 "." 分割）。主题没有第 N 个片段的消息不转发。
+##  - ${remote.topic.N..}: 第 N 个到最后一个片段，用 "/" 连接成 MQTT 主题层级。没有剩余片段时，
+##    紧挨占位符前面的 "/" 也会被去掉。
+##    示例："channels/${remote.topic.2}/messages/${remote.topic.3..}" 将
+##    channels.c1.a.b 映射为 channels/c1/messages/a/b，channels.c1 映射为 channels/c1/messages
 ##
 ## Value: String
 local.topic = "local/topic1/ingress/${remote.topic}"

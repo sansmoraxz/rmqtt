@@ -2,9 +2,11 @@
 //!
 //! Defines bridge connection parameters (server addresses, TLS, authentication)
 //! and routing entries with NATS subject mapping and local MQTT topic
-//! configuration (including `${nats.subject}` pattern substitution).
+//! configuration (including `${remote.topic}` / `${remote.topic.N}` /
+//! `${remote.topic.N..}` subject substitution) and header-based skipping.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -118,13 +120,30 @@ pub struct Entry {
     pub local: Local,
 }
 
-type HasPattern = bool; //${remote.topic}
+type HasPattern = bool; //${remote.topic}, ${remote.topic.N} or ${remote.topic.N..}
 
 /// Remote NATS subject configuration for an ingress entry.
 #[derive(Default, Debug, Clone, Deserialize, Serialize)]
 pub struct Remote {
     pub topic: String,
     pub group: Option<String>,
+    /// Messages carrying any of these headers with the given value are not
+    /// forwarded (`"*"` matches any value). Lets a bridge ignore messages that
+    /// came from MQTT in the first place, e.g. ones published by an egress
+    /// bridge or plugin on the same broker, which would otherwise loop back.
+    #[serde(default)]
+    pub skip_headers: BTreeMap<String, String>,
+}
+
+impl Remote {
+    /// Whether a message with these headers must be skipped (see `skip_headers`).
+    #[inline]
+    pub fn skip(&self, headers: Option<&async_nats::HeaderMap>) -> bool {
+        let Some(headers) = headers else { return false };
+        self.skip_headers.iter().any(|(name, want)| {
+            headers.get_all(name.as_str()).any(|v| want == "*" || v.as_str() == want.as_str())
+        })
+    }
 }
 
 #[derive(Default, Debug, Clone, Deserialize, Serialize)]
@@ -156,17 +175,21 @@ impl Local {
         self.topic.1
     }
 
+    /// Builds the local topic for a message on NATS subject `remote_topic`.
+    ///
+    /// * `${remote.topic}`: the whole subject.
+    /// * `${remote.topic.N}`: subject token N (1-based, tokens split on `.`).
+    /// * `${remote.topic.N..}`: tokens N to the end, joined with `/` so they
+    ///   become MQTT topic levels. When nothing is left, a `/` right before the
+    ///   placeholder is dropped too (`a/${remote.topic.3..}` -> `a`).
+    ///
+    /// Errors if a `${remote.topic.N}` token does not exist in the subject.
     #[inline]
-    pub fn make_topic(&self, remote_topic: Option<Cow<str>>) -> TopicName {
-        if self.topic_has_pattern() {
-            if let Some(remote_topic) = remote_topic {
-                TopicName::from(self.topic().replace("${remote.topic}", remote_topic.as_ref()))
-            } else {
-                TopicName::from(self.topic().replace("${remote.topic}", ""))
-            }
-        } else {
-            TopicName::from(self.topic())
+    pub fn make_topic(&self, remote_topic: Option<Cow<str>>) -> Result<TopicName, String> {
+        if !self.topic_has_pattern() {
+            return Ok(TopicName::from(self.topic()));
         }
+        expand_topic(self.topic(), remote_topic.as_deref().unwrap_or("")).map(TopicName::from)
     }
 
     // #[inline]
@@ -240,7 +263,139 @@ impl Local {
         D: Deserializer<'de>,
     {
         let topic = String::deserialize(deserializer)?;
-        let has_pattern = topic.contains("${remote.topic}");
+        let has_pattern = topic.contains("${remote.topic");
+        if has_pattern {
+            // Reject bad placeholders (unknown form, token 0) at load time.
+            validate_topic(&topic).map_err(de::Error::custom)?;
+        }
         Ok((topic, has_pattern))
+    }
+}
+
+/// One `${remote.topic...}` placeholder.
+#[derive(Debug, PartialEq, Eq)]
+enum Placeholder {
+    Whole,
+    Token(usize),
+    From(usize),
+}
+
+/// Splits a topic template into literal text and placeholders.
+fn parse_topic(template: &str) -> Result<Vec<(&str, Option<Placeholder>)>, String> {
+    const START: &str = "${remote.topic";
+    let mut parts = Vec::new();
+    let mut rest = template;
+    while let Some(i) = rest.find(START) {
+        let after = &rest[i + START.len()..];
+        let end = after.find('}').ok_or_else(|| format!("unterminated placeholder in {template:?}"))?;
+        let spec = &after[..end];
+        let ph = if spec.is_empty() {
+            Placeholder::Whole
+        } else {
+            let idx = spec
+                .strip_prefix('.')
+                .ok_or_else(|| format!("unknown placeholder ${{remote.topic{spec}}}"))?;
+            let (num, from) = match idx.strip_suffix("..") {
+                Some(n) => (n, true),
+                None => (idx, false),
+            };
+            let n: usize = num.parse().map_err(|_| format!("unknown placeholder ${{remote.topic{spec}}}"))?;
+            if n == 0 {
+                return Err(format!("subject tokens are 1-based: ${{remote.topic{spec}}}"));
+            }
+            if from {
+                Placeholder::From(n)
+            } else {
+                Placeholder::Token(n)
+            }
+        };
+        parts.push((&rest[..i], Some(ph)));
+        rest = &after[end + 1..];
+    }
+    parts.push((rest, None));
+    Ok(parts)
+}
+
+fn validate_topic(template: &str) -> Result<(), String> {
+    parse_topic(template).map(|_| ())
+}
+
+fn expand_topic(template: &str, subject: &str) -> Result<String, String> {
+    let tokens: Vec<&str> = if subject.is_empty() { Vec::new() } else { subject.split('.').collect() };
+    let mut out = String::with_capacity(template.len() + subject.len());
+    for (literal, ph) in parse_topic(template)? {
+        out.push_str(literal);
+        match ph {
+            None => {}
+            Some(Placeholder::Whole) => out.push_str(subject),
+            Some(Placeholder::Token(n)) => {
+                let t = tokens.get(n - 1).ok_or_else(|| format!("subject {subject:?} has no token {n}"))?;
+                out.push_str(t);
+            }
+            Some(Placeholder::From(n)) => {
+                let rest = tokens.get(n - 1..).unwrap_or(&[]);
+                if rest.is_empty() {
+                    if out.ends_with('/') {
+                        out.pop();
+                    }
+                } else {
+                    out.push_str(&rest.join("/"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_subject_unchanged() {
+        assert_eq!(expand_topic("local/${remote.topic}", "a.b").unwrap(), "local/a.b");
+        assert_eq!(expand_topic("${remote.topic}/x/${remote.topic}", "s").unwrap(), "s/x/s");
+    }
+
+    #[test]
+    fn tokens_and_rest() {
+        let t = "channels/${remote.topic.2}/messages/${remote.topic.3..}";
+        assert_eq!(expand_topic(t, "channels.c1.data").unwrap(), "channels/c1/messages/data");
+        assert_eq!(expand_topic(t, "channels.c1.a.b.c").unwrap(), "channels/c1/messages/a/b/c");
+        // nothing left: the separator before the placeholder goes too
+        assert_eq!(expand_topic(t, "channels.c1").unwrap(), "channels/c1/messages");
+        assert_eq!(expand_topic("${remote.topic.1..}", "a.b").unwrap(), "a/b");
+        assert_eq!(expand_topic("x${remote.topic.5..}", "a.b").unwrap(), "x");
+    }
+
+    #[test]
+    fn missing_token_is_an_error() {
+        assert!(expand_topic("c/${remote.topic.3}", "a.b").is_err());
+        assert!(expand_topic("c/${remote.topic.1}", "").is_err());
+    }
+
+    #[test]
+    fn bad_placeholders_rejected() {
+        assert!(validate_topic("${remote.topic.0}").is_err());
+        assert!(validate_topic("${remote.topic.x}").is_err());
+        assert!(validate_topic("${remote.topicx}").is_err());
+        assert!(validate_topic("${remote.topic.1").is_err());
+        assert!(validate_topic("a/${remote.topic.2..}/b/${remote.topic.1}").is_ok());
+    }
+
+    #[test]
+    fn skip_by_header() {
+        let mut r = Remote::default();
+        let mut h = async_nats::HeaderMap::new();
+        h.insert("X-Origin", "mqtt");
+        assert!(!r.skip(Some(&h)), "no skip_headers: forward everything");
+        r.skip_headers.insert("X-Origin".into(), "mqtt".into());
+        assert!(r.skip(Some(&h)));
+        assert!(!r.skip(None));
+        let mut other = async_nats::HeaderMap::new();
+        other.insert("X-Origin", "http");
+        assert!(!r.skip(Some(&other)));
+        r.skip_headers.insert("X-Origin".into(), "*".into());
+        assert!(r.skip(Some(&other)));
     }
 }

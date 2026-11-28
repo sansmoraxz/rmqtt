@@ -134,7 +134,8 @@ impl Message {
         let create_time = timestamp_millis();
         let qos = cfg_entry.local.make_qos(qos);
         let retain = cfg_entry.local.make_retain(retain);
-        let topic = cfg_entry.local.make_topic(Some(Cow::Borrowed(msg.subject.as_str())));
+        let topic =
+            cfg_entry.local.make_topic(Some(Cow::Borrowed(msg.subject.as_str()))).map_err(|e| anyhow!(e))?;
 
         Ok(Message { f, payload, topic, retain, qos, properties, delay_interval_s, create_time })
     }
@@ -347,6 +348,10 @@ impl Consumer {
                         break
                     }
                     Some(data) => {
+                        if entry.remote.skip(data.headers.as_ref()) {
+                            log::debug!("{name}/{consumer_name} skipped {} (skip_headers)", data.subject);
+                            continue
+                        }
                         let msg = match Message::deserialize_message(self.scx.node.id(), data, &entry) {
                             Err(e) => {
                                 log::warn!("{name}/{consumer_name} nats consumer deserialize message error: {e}");

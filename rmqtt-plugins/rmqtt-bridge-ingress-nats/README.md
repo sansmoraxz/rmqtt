@@ -58,7 +58,8 @@ local.allow_empty_forward = false # Optional: forward empty messages
 | `bridges[].auth.*` | — | — | Auth options: `jwt`, `jwt_seed`, `nkey`, `username`, `password`, `token` |
 | `bridges[].entries[].remote.topic` | `string` | — | NATS subject to consume |
 | `bridges[].entries[].remote.group` | `string` | — | NATS queue group |
-| `bridges[].entries[].local.topic` | `string` | — | Local MQTT topic (`${remote.topic}` placeholder) |
+| `bridges[].entries[].remote.skip_headers` | `map` | `{}` | Do not forward messages carrying one of these headers with the given value (`"*"`: any value), e.g. to avoid loops |
+| `bridges[].entries[].local.topic` | `string` | — | Local MQTT topic. Placeholders: `${remote.topic}` (whole subject), `${remote.topic.N}` (token N, 1-based), `${remote.topic.N..}` (tokens N.. joined with `/`; drops the `/` before it when empty) |
 | `bridges[].entries[].local.qos` | `u8` | follow message | Override QoS level |
 | `bridges[].entries[].local.retain` | `bool` | `false` | Override retain flag |
 | `bridges[].entries[].local.allow_empty_forward` | `bool` | `true` | Forward empty messages |

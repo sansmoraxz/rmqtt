@@ -37,7 +37,8 @@ local.topic = "local/topic1/ingress/${remote.topic}"
 | `bridges[].enable` | `bool` | `true` | 启用桥接 |
 | `bridges[].servers` | `string` | — | NATS 服务器地址 |
 | `bridges[].entries[].remote.topic` | `string` | — | NATS 消费主题 |
-| `bridges[].entries[].local.topic` | `string` | — | 本地 MQTT 主题 |
+| `bridges[].entries[].remote.skip_headers` | `map` | `{}` | 带有其中任一消息头且值相同（`"*"`：任意值）的消息不转发，例如用于避免回环 |
+| `bridges[].entries[].local.topic` | `string` | — | 本地 MQTT 主题。占位符：`${remote.topic}`（整个主题）、`${remote.topic.N}`（第 N 个片段，从 1 开始）、`${remote.topic.N..}`（第 N 个起的片段用 `/` 连接；为空时去掉其前面的 `/`） |
 
 ## 依赖
 
