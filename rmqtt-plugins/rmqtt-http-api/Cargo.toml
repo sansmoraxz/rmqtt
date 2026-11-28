@@ -9,7 +9,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["rmqtt-storage"]
+default = ["redb"]
 redb = ["rmqtt-storage/redb", "circuit-breaker"]
 sled = ["rmqtt-storage/sled", "circuit-breaker"]
 redis = ["rmqtt-storage/redis", "circuit-breaker"]
