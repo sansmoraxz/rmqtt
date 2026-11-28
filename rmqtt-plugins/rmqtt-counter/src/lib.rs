@@ -23,7 +23,7 @@ use rmqtt::{
     macros::Plugin,
     plugin::{PackageInfo, Plugin},
     register,
-    types::{ConnectAckReason, FromType},
+    types::{ConnectAckReason, FromType, Reason},
     Result,
 };
 
@@ -261,8 +261,17 @@ impl Handler for CounterHandler {
                     FromType::Bridge => self.scx.metrics.messages_acked_bridge_inc(),
                 }
             }
-            Parameter::MessageDropped(_to, _from, _p, _r) => {
-                self.scx.metrics.messages_dropped_inc(); //@TODO ... elaboration
+            Parameter::MessageDropped(_to, _from, _p, reason) => {
+                let m = &self.scx.metrics;
+                m.messages_dropped_inc();
+                match drop_kind(reason) {
+                    DropKind::QueueFull => m.messages_dropped_queuefull_inc(),
+                    DropKind::Expired => m.messages_dropped_expired_inc(),
+                    DropKind::TooLarge => m.messages_dropped_toolarge_inc(),
+                    DropKind::Refused => m.messages_dropped_refused_inc(),
+                    DropKind::Disconnected => m.messages_dropped_disconnected_inc(),
+                    DropKind::Other => m.messages_dropped_other_inc(),
+                }
             }
             Parameter::MessageNonsubscribed(from) => {
                 self.scx.metrics.messages_nonsubscribed_inc();
@@ -280,5 +289,73 @@ impl Handler for CounterHandler {
             }
         }
         (true, acc)
+    }
+}
+
+/// Why a message was dropped, as counted in `messages.dropped.<kind>`.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum DropKind {
+    /// The recipient's message queue or inflight window was full.
+    QueueFull,
+    /// The message expired before it could be delivered.
+    Expired,
+    /// Larger than the Maximum Packet Size the recipient declared.
+    TooLarge,
+    /// The publish itself was refused (ACL, a publish hook, delayed publish).
+    Refused,
+    /// The recipient disconnected, or its session ended, with the message
+    /// still queued, in flight or on its way to it.
+    Disconnected,
+    Other,
+}
+
+fn drop_kind(reason: &Reason) -> DropKind {
+    match reason {
+        Reason::MessageQueueFull | Reason::InflightWindowFull => DropKind::QueueFull,
+        Reason::MessageExpiration => DropKind::Expired,
+        Reason::MessageTooLarge => DropKind::TooLarge,
+        Reason::PublishResult(_) | Reason::DelayedPublishRefused => DropKind::Refused,
+        // Session::clean passes the reason the session ended.
+        Reason::ConnectDisconnect(_)
+        | Reason::ConnectReadWriteTimeout
+        | Reason::ConnectReadWriteError
+        | Reason::ConnectRemoteClose
+        | Reason::ConnectKeepaliveTimeout
+        | Reason::ConnectKicked(_)
+        | Reason::SessionExpiration => DropKind::Disconnected,
+        // Forwarding to a session whose connection is gone: "Tx is None",
+        // "Tx is closed", "the client has disconnected", "Connection Tx is
+        // closed", "Send Publish message error, Tx is closed".
+        Reason::Error(e) if e.contains("Tx is") || e.contains("disconnected") => DropKind::Disconnected,
+        Reason::Reasons(rs) => rs.first().map(drop_kind).unwrap_or(DropKind::Other),
+        _ => DropKind::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drop_kind, DropKind};
+    use rmqtt::types::Reason;
+
+    #[test]
+    fn drop_kinds() {
+        assert_eq!(drop_kind(&Reason::MessageQueueFull), DropKind::QueueFull);
+        assert_eq!(drop_kind(&Reason::InflightWindowFull), DropKind::QueueFull);
+        assert_eq!(drop_kind(&Reason::MessageExpiration), DropKind::Expired);
+        assert_eq!(drop_kind(&Reason::MessageTooLarge), DropKind::TooLarge);
+        assert_eq!(drop_kind(&Reason::DelayedPublishRefused), DropKind::Refused);
+        assert_eq!(drop_kind(&Reason::ConnectRemoteClose), DropKind::Disconnected);
+        assert_eq!(drop_kind(&Reason::SessionExpiration), DropKind::Disconnected);
+        for e in ["Tx is None", "Tx is closed", "the client has disconnected", "Connection Tx is closed"] {
+            assert_eq!(drop_kind(&Reason::from_static(e)), DropKind::Disconnected, "{e}");
+        }
+        assert_eq!(
+            drop_kind(&Reason::from("Send Publish message error, Tx is closed")),
+            DropKind::Disconnected
+        );
+        assert_eq!(drop_kind(&Reason::from_static("something else")), DropKind::Other);
+        assert_eq!(drop_kind(&Reason::Reasons(vec![Reason::MessageExpiration])), DropKind::Expired);
+        assert_eq!(drop_kind(&Reason::Reasons(vec![])), DropKind::Other);
+        assert_eq!(drop_kind(&Reason::Unknown), DropKind::Other);
     }
 }

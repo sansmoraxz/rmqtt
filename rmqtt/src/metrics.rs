@@ -105,6 +105,16 @@ pub struct Metrics {
     // messages_sent: AtomicUsize,
     messages_acked: AtomicUsize,
     messages_dropped: AtomicUsize,
+    // messages.dropped by reason (see rmqtt-counter's drop_kind):
+    // queue/inflight full, expired, larger than the client's maximum packet
+    // size, publish refused (ACL / publish hook / delayed publish), recipient
+    // disconnected or its session ended, anything else.
+    messages_dropped_queuefull: AtomicUsize,
+    messages_dropped_expired: AtomicUsize,
+    messages_dropped_toolarge: AtomicUsize,
+    messages_dropped_refused: AtomicUsize,
+    messages_dropped_disconnected: AtomicUsize,
+    messages_dropped_other: AtomicUsize,
 
     messages_publish_custom: AtomicUsize,
     messages_delivered_custom: AtomicUsize,

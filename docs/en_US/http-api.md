@@ -1578,6 +1578,12 @@ Returns all statistical metrics under the cluster
 | messages.nonsubscribed.lastwill | Integer   | Without Subscription Found, Last Will Message                                              |
 | messages.nonsubscribed.system   | Integer   | Without Subscription Found, System Topic Messages ($SYS/#)                                 |
 | messages.dropped                | Integer   | Total number of messages dropped                                                           |
+| messages.dropped.queuefull      | Integer   | Dropped because the recipient's message queue or inflight window was full                  |
+| messages.dropped.expired        | Integer   | Dropped because the message expired before delivery                                        |
+| messages.dropped.toolarge       | Integer   | Dropped because it exceeds the Maximum Packet Size the recipient declared                  |
+| messages.dropped.refused        | Integer   | Dropped because the publish was refused (ACL, a publish hook, delayed publish)             |
+| messages.dropped.disconnected   | Integer   | Dropped because the recipient disconnected or its session ended first                      |
+| messages.dropped.other          | Integer   | Dropped for any other reason                                                               |
 | messages.offline.saves.dropped  | Integer   | Cumulative number of offline-message persistence tasks dropped because the session-storage executor queue was full (the messages stay deliverable from memory; a further broker restart would lose them) |
 | session.created                 | Integer   | Number of sessions created                                                                 |
 | session.resumed                 | Integer   | Number of sessions resumed because `Clean Session` or `Clean Start` is false               |
